@@ -122,6 +122,7 @@ cp .dev.vars.example .dev.vars
 # Make sure you have wrangler.local.jsonc set up (see Deploy section)
 npm run dev            # wrangler dev on http://localhost:8787
 npm run typecheck
+npm test               # schema query against the 1.x and 2.x metadata shapes, no network
 ```
 
 To connect a local Claude Desktop to the dev worker, add `http://localhost:8787/mcp` as a connector.
@@ -146,9 +147,10 @@ Object-level permissions are also enforced by Twenty itself via the role attache
 
 ## Twenty version compatibility
 
-Tested against Twenty v0.40+. The MCP uses:
+Tested against Twenty v0.40+, including 1.20 and 2.68. The MCP uses:
 - **REST API** (`/rest/<objects>`) for record CRUD — depth limited to 0 or 1
 - **GraphQL metadata API** (`/metadata`) for schema introspection — uses the `settings` field on Field type for relation info
+- **Custom objects and fields.** Twenty 2.x removed `isCustom` from the metadata API. The MCP asks the server which shape it has: on 1.x and earlier it reads `isCustom`; on 2.x an object is custom when the workspace's custom application owns it, and a field is custom when that application owns it and it is not a system field
 - Composite fields (e.g. `name.firstName`, `emails.primaryEmail`) must be dot-notated in filters
 
 If you're on a significantly older Twenty version, the metadata query shape may differ. Open an issue if you hit errors.
