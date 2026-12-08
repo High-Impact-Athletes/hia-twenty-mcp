@@ -116,10 +116,21 @@ export class TwentyClient {
     return json.data as T;
   }
 
-  /** Fetch all object metadata (objects + fields + relations). */
+  /**
+   * Fetch all object metadata (objects + fields + relations).
+   *
+   * Twenty marks custom objects and fields in one of two ways. Up to 1.x both
+   * types have an `isCustom` flag. 2.x removed it: each object and field names
+   * the application that owns it (`applicationId`), and the workspace names
+   * its custom application. Selecting a field the server does not have fails
+   * the whole query, so we ask which one it has first.
+   */
   async introspectObjects(): Promise<MetadataObject[]> {
+    const hasIsCustom = await this.metadataHasIsCustom();
+    const customMarker = hasIsCustom ? "isCustom" : "applicationId";
     const query = `
       query Objects {
+        ${hasIsCustom ? "" : "currentWorkspace { workspaceCustomApplicationId }"}
         objects(paging: { first: 200 }) {
           edges {
             node {
@@ -130,7 +141,7 @@ export class TwentyClient {
               labelPlural
               description
               icon
-              isCustom
+              ${customMarker}
               isActive
               isSystem
               fields(paging: { first: 200 }) {
@@ -141,7 +152,7 @@ export class TwentyClient {
                     label
                     type
                     description
-                    isCustom
+                    ${customMarker}
                     isActive
                     isNullable
                     isSystem
@@ -157,8 +168,17 @@ export class TwentyClient {
       }
     `;
     const data = await this.graphql<{
+      currentWorkspace?: { workspaceCustomApplicationId?: string | null } | null;
       objects: { edges: { node: MetadataObjectRaw }[] };
     }>("metadata", query);
+
+    // Without `isCustom`: custom means owned by the workspace's custom
+    // application. Every object's system fields (id, createdAt, ...) are owned
+    // by it too on a custom object, and were never flagged custom, so they
+    // are left out.
+    const customAppId = data.currentWorkspace?.workspaceCustomApplicationId ?? null;
+    const ownedByCustomApp = (applicationId?: string | null) =>
+      customAppId !== null && applicationId === customAppId;
 
     return data.objects.edges.map(({ node }) => ({
       id: node.id,
@@ -168,7 +188,7 @@ export class TwentyClient {
       labelPlural: node.labelPlural,
       description: node.description ?? undefined,
       icon: node.icon ?? undefined,
-      isCustom: node.isCustom,
+      isCustom: node.isCustom ?? ownedByCustomApp(node.applicationId),
       isActive: node.isActive,
       isSystem: node.isSystem,
       fields: node.fields.edges.map((e) => ({
@@ -177,7 +197,9 @@ export class TwentyClient {
         label: e.node.label,
         type: e.node.type,
         description: e.node.description ?? undefined,
-        isCustom: e.node.isCustom,
+        isCustom:
+          e.node.isCustom ??
+          (ownedByCustomApp(e.node.applicationId) && !e.node.isSystem),
         isActive: e.node.isActive,
         isNullable: e.node.isNullable,
         isSystem: e.node.isSystem,
@@ -192,6 +214,30 @@ export class TwentyClient {
           : undefined,
       })),
     }));
+  }
+
+  /**
+   * Whether the metadata schema still has `isCustom` on Object and Field
+   * (Twenty 1.x and earlier). If the schema cannot be read, assume it does:
+   * that is the query this client has always sent.
+   */
+  private async metadataHasIsCustom(): Promise<boolean> {
+    type TypeInfo = { fields?: { name: string }[] | null } | null;
+    const has = (t: TypeInfo) =>
+      (t?.fields ?? []).some((f) => f.name === "isCustom");
+    try {
+      const data = await this.graphql<{ Object: TypeInfo; Field: TypeInfo }>(
+        "metadata",
+        `query CustomMarker {
+          Object: __type(name: "Object") { fields { name } }
+          Field: __type(name: "Field") { fields { name } }
+        }`
+      );
+      if (!data?.Object?.fields?.length || !data?.Field?.fields?.length) return true;
+      return has(data.Object) && has(data.Field);
+    } catch {
+      return true;
+    }
   }
 
   /** Ping the API key — returns workspace name on success, throws on auth failure. */
@@ -343,7 +389,8 @@ interface MetadataObjectRaw {
   labelPlural: string;
   description: string | null;
   icon: string | null;
-  isCustom: boolean;
+  isCustom?: boolean; // Twenty 1.x and earlier
+  applicationId?: string | null; // Twenty 2.x
   isActive: boolean;
   isSystem: boolean;
   fields: {
@@ -354,7 +401,8 @@ interface MetadataObjectRaw {
         label: string;
         type: string;
         description: string | null;
-        isCustom: boolean;
+        isCustom?: boolean;
+        applicationId?: string | null;
         isActive: boolean;
         isNullable: boolean;
         isSystem: boolean;
